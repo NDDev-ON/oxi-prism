@@ -1,0 +1,197 @@
+{
+  "schema": 1,
+  "status": "degraded",
+  "project_id": "contract-demo",
+  "environment": "staging",
+  "scrub_profile": "strict",
+  "active_modules": [
+    "host_probes",
+    "openobserve"
+  ],
+  "disabled_modules": [
+    "docker",
+    "systemd",
+    "custom_probes",
+    "otel",
+    "vector",
+    "sentry",
+    "sentry_read",
+    "alert_bridge",
+    "deploy_watch",
+    "telegram"
+  ],
+  "hosts": [
+    {
+      "id": "app-01",
+      "role": "app-server",
+      "availability": "always_on",
+      "health": "healthy",
+      "planned_probe_count": 2,
+      "fresh_probe_count": 2,
+      "stale_probe_count": 0,
+      "missing_probe_count": 0,
+      "sleeping_probe_count": 0,
+      "unknown_probe_count": 0
+    },
+    {
+      "id": "edge-01",
+      "role": "edge-proxy",
+      "availability": "always_on",
+      "health": "degraded",
+      "planned_probe_count": 2,
+      "fresh_probe_count": 1,
+      "stale_probe_count": 0,
+      "missing_probe_count": 1,
+      "sleeping_probe_count": 0,
+      "unknown_probe_count": 0
+    },
+    {
+      "id": "observer-01",
+      "role": "observer",
+      "availability": "always_on",
+      "health": "degraded",
+      "planned_probe_count": 2,
+      "fresh_probe_count": 0,
+      "stale_probe_count": 1,
+      "missing_probe_count": 1,
+      "sleeping_probe_count": 0,
+      "unknown_probe_count": 0
+    }
+  ],
+  "openobserve": {
+    "enabled": true,
+    "org": "default",
+    "health": "healthy",
+    "stream_count": 2,
+    "total_documents": 10060,
+    "streams": [
+      {
+        "name": "prism_logs",
+        "stream_type": "logs",
+        "doc_num": 1420,
+        "doc_time_max_unix_secs": 1765897200
+      },
+      {
+        "name": "prism_metrics",
+        "stream_type": "metrics",
+        "doc_num": 8640,
+        "doc_time_max_unix_secs": 1765897200
+      }
+    ],
+    "alert_count": 2,
+    "enabled_alert_count": 2,
+    "alerts": [
+      {
+        "id": "alert-disk-high",
+        "name": "disk-usage-warning",
+        "stream_name": "prism_metrics",
+        "stream_type": "metrics",
+        "enabled": true,
+        "is_real_time": false
+      },
+      {
+        "id": "alert-http-down",
+        "name": "http-probe-down",
+        "stream_name": "prism_logs",
+        "stream_type": "logs",
+        "enabled": true,
+        "is_real_time": true
+      }
+    ],
+    "dashboard_count": 1,
+    "dashboards": [
+      {
+        "dashboard_id": "dash-core-overview",
+        "title": "Prism Core Overview",
+        "folder_id": "default",
+        "version": 2
+      }
+    ],
+    "recent_error_log_hits": 2,
+    "prom_metric_series_count": 4,
+    "errors": []
+  },
+  "sentry": {
+    "enabled": false,
+    "org": null,
+    "project": null,
+    "unresolved_issue_count": 0,
+    "sampled_event_count": 0,
+    "correlated_incident_count": 0,
+    "uncorrelated_event_count": 0,
+    "rate_limited": false,
+    "errors": []
+  },
+  "probe_freshness": {
+    "reference_time_unix_secs": 1765897200,
+    "total_planned": 6,
+    "fresh": 3,
+    "stale": 1,
+    "missing": 2,
+    "sleeping": 0,
+    "unknown": 0,
+    "disabled": 0,
+    "entries": [
+      {
+        "host_id": "app-01",
+        "probe_id": "local-health",
+        "module": "host_probes",
+        "kind": "http",
+        "interval_seconds": 30,
+        "state": "fresh",
+        "last_seen_unix_secs": 1765897190,
+        "lag_seconds": 10
+      },
+      {
+        "host_id": "app-01",
+        "probe_id": "root-filesystem",
+        "module": "host_probes",
+        "kind": "filesystem",
+        "interval_seconds": 60,
+        "state": "fresh",
+        "last_seen_unix_secs": 1765897170,
+        "lag_seconds": 30
+      },
+      {
+        "host_id": "edge-01",
+        "probe_id": "local-health",
+        "module": "host_probes",
+        "kind": "http",
+        "interval_seconds": 30,
+        "state": "missing",
+        "last_seen_unix_secs": null,
+        "lag_seconds": null
+      },
+      {
+        "host_id": "edge-01",
+        "probe_id": "root-filesystem",
+        "module": "host_probes",
+        "kind": "filesystem",
+        "interval_seconds": 60,
+        "state": "fresh",
+        "last_seen_unix_secs": 1765897180,
+        "lag_seconds": 20
+      },
+      {
+        "host_id": "observer-01",
+        "probe_id": "local-health",
+        "module": "host_probes",
+        "kind": "http",
+        "interval_seconds": 30,
+        "state": "missing",
+        "last_seen_unix_secs": null,
+        "lag_seconds": null
+      },
+      {
+        "host_id": "observer-01",
+        "probe_id": "root-filesystem",
+        "module": "host_probes",
+        "kind": "filesystem",
+        "interval_seconds": 60,
+        "state": "stale",
+        "last_seen_unix_secs": 1765896000,
+        "lag_seconds": 1200
+      }
+    ]
+  }
+}

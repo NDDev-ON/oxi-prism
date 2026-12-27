@@ -1,0 +1,20 @@
+{
+  "took": 7,
+  "total": 2,
+  "hits": [
+    {
+      "_timestamp": 1765897180000000,
+      "host_id": "app-01",
+      "probe_id": "local-health",
+      "level": "error",
+      "message": "transient upstream timeout"
+    },
+    {
+      "_timestamp": 1765897190000000,
+      "host_id": "edge-01",
+      "probe_id": "root-filesystem",
+      "level": "warn",
+      "message": "filesystem scan latency elevated"
+    }
+  ]
+}

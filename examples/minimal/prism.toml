@@ -1,0 +1,66 @@
+schema = 1
+
+[project]
+id = "minimal-demo"
+environment = "development"
+region = "local"
+
+[scrub]
+profile = "secrets-default"
+
+[modules.host_probes]
+enabled = true
+
+[modules.systemd]
+enabled = false
+
+[modules.docker]
+enabled = false
+
+[modules.vector]
+enabled = false
+
+[modules.openobserve]
+enabled = false
+
+[modules.otel]
+enabled = false
+
+[modules.sentry]
+enabled = false
+
+[modules.sentry.api]
+enabled = false
+
+[modules.deploy_watch]
+enabled = false
+
+[modules.alert_bridge]
+enabled = false
+
+[modules.telegram]
+mode = "off"
+
+[modules.custom_probes]
+enabled = false
+
+[[probes]]
+id = "root-filesystem"
+kind = "filesystem"
+target = "/"
+interval_seconds = 60
+timeout_seconds = 5
+
+[[probes]]
+id = "local-health"
+kind = "http"
+target = "http://127.0.0.1:8080/healthz"
+interval_seconds = 30
+timeout_seconds = 5
+
+[[probes]]
+id = "vector-unit"
+kind = "systemd_status"
+target = "vector.service"
+interval_seconds = 60
+timeout_seconds = 5

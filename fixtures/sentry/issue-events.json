@@ -1,0 +1,42 @@
+[
+  {
+    "eventID": "0123456789abcdef0123456789abcdef",
+    "groupID": "1001",
+    "release": {
+      "version": "catalog-api@2.4.0"
+    },
+    "fingerprints": [
+      "db-pool-exhausted"
+    ],
+    "contexts": {
+      "trace": {
+        "trace_id": "abcdef0123456789abcdef0123456789",
+        "span_id": "0123456789abcdef"
+      }
+    },
+    "user": {
+      "email": "sensitive@example.invalid",
+      "ip_address": "198.51.100.7"
+    },
+    "request": {
+      "cookies": "session=raw-cookie-val"
+    },
+    "level": "error",
+    "message": "Pool exhausted for user=jane@example.invalid card=4000-0000-0000-0002",
+    "dateCreated": "2026-12-16T18:00:05Z",
+    "tags": [
+      {
+        "key": "service",
+        "value": "catalog-api"
+      },
+      {
+        "key": "host_id",
+        "value": "app-01"
+      },
+      {
+        "key": "user.email",
+        "value": "sensitive@example.invalid"
+      }
+    ]
+  }
+]

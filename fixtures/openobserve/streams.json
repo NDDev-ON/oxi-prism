@@ -1,0 +1,26 @@
+{
+  "list": [
+    {
+      "name": "prism_logs",
+      "stream_type": "logs",
+      "stats": {
+        "doc_num": 1420,
+        "storage_size": 12.5,
+        "compressed_size": 3.2,
+        "doc_time_min": 1765890000000000,
+        "doc_time_max": 1765897200000000
+      }
+    },
+    {
+      "name": "prism_metrics",
+      "stream_type": "metrics",
+      "stats": {
+        "doc_num": 8640,
+        "storage_size": 24.0,
+        "compressed_size": 6.1,
+        "doc_time_min": 1765890000000000,
+        "doc_time_max": 1765897200000000
+      }
+    }
+  ]
+}

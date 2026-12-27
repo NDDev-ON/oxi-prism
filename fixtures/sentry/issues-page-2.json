@@ -1,0 +1,18 @@
+[
+  {
+    "id": "1002",
+    "shortId": "DEMO-2",
+    "title": "Upstream timeout on 192.0.2.41",
+    "culprit": "gateway::proxy::forward",
+    "level": "error",
+    "status": "unresolved",
+    "count": 4,
+    "firstSeen": "2026-12-16T17:55:00Z",
+    "lastSeen": "2026-12-16T18:01:00Z",
+    "permalink": "https://sentry.example.invalid/organizations/demo-org/issues/1002/",
+    "metadata": {
+      "type": "GatewayTimeout",
+      "value": "timed out waiting for upstream"
+    }
+  }
+]

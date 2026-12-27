@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-16T15:00:00Z",
+  "hosts": [
+    {
+      "id": "dormant-01",
+      "role": "worker",
+      "labels": {
+        "tier": "batch",
+        "profile": "disabled-modules"
+      },
+      "capabilities": ["filesystem"]
+    }
+  ]
+}

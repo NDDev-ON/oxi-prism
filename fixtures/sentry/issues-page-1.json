@@ -1,0 +1,22 @@
+[
+  {
+    "id": "1001",
+    "shortId": "DEMO-1",
+    "title": "Database pool exhausted for card=4000-0000-0000-0002 email=user@example.invalid",
+    "culprit": "catalog::db::acquire",
+    "level": "error",
+    "status": "unresolved",
+    "count": "12",
+    "firstSeen": "2026-12-16T17:50:00Z",
+    "lastSeen": "2026-12-16T18:00:00Z",
+    "permalink": "https://sentry.example.invalid/organizations/demo-org/issues/1001/",
+    "metadata": {
+      "type": "PoolTimeout",
+      "value": "phone +1 (555) 010-9988 from 192.0.2.40",
+      "user": {
+        "email": "raw-user@example.invalid",
+        "ip_address": "192.0.2.55"
+      }
+    }
+  }
+]

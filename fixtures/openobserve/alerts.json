@@ -1,0 +1,20 @@
+{
+  "list": [
+    {
+      "id": "alert-disk-high",
+      "name": "disk-usage-warning",
+      "stream_name": "prism_metrics",
+      "stream_type": "metrics",
+      "enabled": true,
+      "is_real_time": false
+    },
+    {
+      "id": "alert-http-down",
+      "name": "http-probe-down",
+      "stream_name": "prism_logs",
+      "stream_type": "logs",
+      "enabled": true,
+      "is_real_time": true
+    }
+  ]
+}

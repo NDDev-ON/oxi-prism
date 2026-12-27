@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-16T15:00:00Z",
+  "hosts": [
+    {
+      "id": "edge-01",
+      "role": "edge-proxy",
+      "labels": {
+        "zone": "zone-a",
+        "tier": "edge"
+      },
+      "capabilities": ["filesystem", "http", "tcp"],
+      "endpoints": {
+        "health": "http://127.0.0.1:8080/healthz"
+      }
+    },
+    {
+      "id": "app-01",
+      "role": "app-server",
+      "labels": {
+        "zone": "zone-a",
+        "tier": "application"
+      },
+      "capabilities": ["filesystem", "http", "systemd"],
+      "endpoints": {
+        "health": "http://127.0.0.1:8081/healthz"
+      }
+    },
+    {
+      "id": "observer-01",
+      "role": "observer",
+      "labels": {
+        "zone": "zone-b",
+        "tier": "observability"
+      },
+      "capabilities": ["filesystem", "docker", "systemd"],
+      "endpoints": {
+        "otlp": "http://127.0.0.1:4318"
+      }
+    }
+  ]
+}

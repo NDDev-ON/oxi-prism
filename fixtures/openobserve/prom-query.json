@@ -1,0 +1,48 @@
+{
+  "status": "success",
+  "data": {
+    "resultType": "vector",
+    "result": [
+      {
+        "metric": {
+          "__name__": "prism_probe_last_success_timestamp_seconds",
+          "host_id": "app-01",
+          "probe_id": "local-health"
+        },
+        "value": [1765897200, "1765897190"]
+      },
+      {
+        "metric": {
+          "__name__": "prism_probe_last_success_timestamp_seconds",
+          "host_id": "app-01",
+          "probe_id": "root-filesystem"
+        },
+        "value": [1765897200, "1765897170"]
+      },
+      {
+        "metric": {
+          "__name__": "prism_probe_last_success_timestamp_seconds",
+          "host_id": "edge-01",
+          "probe_id": "root-filesystem"
+        },
+        "value": [1765897200, "1765897180"]
+      },
+      {
+        "metric": {
+          "__name__": "prism_probe_last_success_timestamp_seconds",
+          "host_id": "observer-01",
+          "probe_id": "root-filesystem"
+        },
+        "value": [1765897200, "1765896000"]
+      },
+      {
+        "metric": {
+          "__name__": "prism_probe_last_success_timestamp_seconds",
+          "host_id": "undeclared-ghost-99",
+          "probe_id": "root-filesystem"
+        },
+        "value": [1765897200, "1765897195"]
+      }
+    ]
+  }
+}

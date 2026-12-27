@@ -1,0 +1,11 @@
+{
+  "dashboards": [
+    {
+      "dashboardId": "dash-core-overview",
+      "title": "Prism Core Overview",
+      "description": "Synthetic read-only overview dashboard",
+      "folder_id": "default",
+      "version": 2
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+# Keep allowlists scoped with targetRules + paths + regexes so unrelated secrets are never masked.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "PEM parser header delimiter check in test TLS helper (no key material)"
+targetRules = ["private-key"]
+paths = ['^crates/oxi-prism/tests/fakes/mod\.rs$']
+regexes = ['if trimmed == "-----BEGIN PRIVATE KEY-----"']
+
+[[allowlists]]
+description = "Synthetic GitHub PAT canary used to verify deploy_watch secret scrubbing"
+targetRules = ["github-pat", "generic-api-key"]
+paths = ['^crates/oxi-prism-core/src/deploy_watch\.rs$']
+regexes = ['ghp_123456789012345678901234567890123456']
+
+[[allowlists]]
+description = "Synthetic deterministic test DSN keys and bearer canaries in integration tests"
+targetRules = ["generic-api-key"]
+paths = [
+    '^crates/oxi-prism/tests/alert_bridge\.rs$',
+    '^crates/oxi-prism/tests/alert_receiver\.rs$',
+    '^crates/oxi-prism/tests/deploy_watch_and_http\.rs$',
+    '^crates/oxi-prism/tests/sentry_read_and_correlation\.rs$',
+]
+regexes = [
+    '0123456789abcdef0123456789abcdef',
+    'fedcba9876543210fedcba9876543210',
+    '11223344556677889900aabbccddeeff',
+    'aabbccdd11223344556677889900eeff',
+    'prism-receiver-bearer-canary-445566',
+    'sntryu_synth_hetero_canary_99887766',
+    'sntryu_secret_edge_canary_9911',
+]
