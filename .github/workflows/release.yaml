@@ -19,7 +19,7 @@ env:
 jobs:
   verify:
     name: Verify signed tag, main ancestry & green CI
-    if: github.repository == 'NDDev-Technocracy-OpenNetwork/oxi-prism' && !github.event.deleted
+    if: github.repository == 'NDDev-ON/oxi-prism' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
