@@ -21,9 +21,12 @@ use serde_json::Value;
 use url::Url;
 
 use crate::http_client::{
-    BoundedReadError, build_hardened_async_client, read_bounded_response_bytes,
+    BoundedReadError, CaTrustMode, build_hardened_async_client_with_ca_trust,
+    read_bounded_response_bytes,
 };
-use crate::secrets::load_secret_with_env;
+use crate::secrets::{
+    load_ca_certs_from_file_env, load_ca_certs_from_process_env, load_secret_with_env,
+};
 
 const MAX_ERROR_BODY_READ_BYTES: usize = 64 * 1024;
 
@@ -36,6 +39,7 @@ pub struct AsyncOpenObserveClientConfig {
     pub request_timeout: Duration,
     pub max_response_bytes: usize,
     pub scrubber: Scrubber,
+    pub ca_trust: CaTrustMode,
 }
 
 impl AsyncOpenObserveClientConfig {
@@ -48,6 +52,7 @@ impl AsyncOpenObserveClientConfig {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_response_bytes: MAX_RESPONSE_BYTES,
             scrubber,
+            ca_trust: CaTrustMode::WebPkiDefault,
         }
     }
 }
@@ -88,8 +93,12 @@ impl AsyncOpenObserveClient {
                 },
             )
         })?;
-        let http = build_hardened_async_client(cfg.connect_timeout, cfg.request_timeout)
-            .map_err(|reason| OpenObserveError::ClientBuild { reason })?;
+        let http = build_hardened_async_client_with_ca_trust(
+            cfg.connect_timeout,
+            cfg.request_timeout,
+            &cfg.ca_trust,
+        )
+        .map_err(|reason| OpenObserveError::ClientBuild { reason })?;
         Ok(Self {
             http,
             base_url,
@@ -102,11 +111,19 @@ impl AsyncOpenObserveClient {
     }
 
     pub fn from_prism_config(config: &PrismConfig) -> Result<Self, OpenObserveError> {
-        Self::from_prism_config_with_timeouts_and_env(
+        if !config.modules.openobserve.enabled {
+            return Err(OpenObserveError::ModuleDisabled);
+        }
+        let ca_trust = match config.modules.openobserve.ca_cert_file_env.as_deref() {
+            Some(env_var) => CaTrustMode::CustomCaOnly(load_ca_certs_from_process_env(env_var)?),
+            None => CaTrustMode::WebPkiDefault,
+        };
+        Self::build_from_prism_config(
             config,
             DEFAULT_CONNECT_TIMEOUT,
             DEFAULT_REQUEST_TIMEOUT,
             |k| std::env::var(k).ok(),
+            ca_trust,
         )
     }
 
@@ -115,6 +132,34 @@ impl AsyncOpenObserveClient {
         connect_timeout: Duration,
         request_timeout: Duration,
         env_lookup: F,
+    ) -> Result<Self, OpenObserveError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if !config.modules.openobserve.enabled {
+            return Err(OpenObserveError::ModuleDisabled);
+        }
+        let ca_trust = match config.modules.openobserve.ca_cert_file_env.as_deref() {
+            Some(env_var) => {
+                CaTrustMode::CustomCaOnly(load_ca_certs_from_file_env(env_var, &env_lookup)?)
+            }
+            None => CaTrustMode::WebPkiDefault,
+        };
+        Self::build_from_prism_config(
+            config,
+            connect_timeout,
+            request_timeout,
+            env_lookup,
+            ca_trust,
+        )
+    }
+
+    fn build_from_prism_config<F>(
+        config: &PrismConfig,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+        env_lookup: F,
+        ca_trust: CaTrustMode,
     ) -> Result<Self, OpenObserveError>
     where
         F: Fn(&str) -> Option<String>,
@@ -158,6 +203,7 @@ impl AsyncOpenObserveClient {
             request_timeout,
             max_response_bytes: MAX_RESPONSE_BYTES,
             scrubber,
+            ca_trust,
         })
     }
 
@@ -200,6 +246,12 @@ impl AsyncOpenObserveClient {
             other => OpenObserveError::Secret(other),
         })?;
         let auth = OpenObserveAuth::from_env_value(secret.expose())?;
+        let ca_trust = match config.modules.openobserve.ca_cert_file_env.as_deref() {
+            Some(env_var) => {
+                CaTrustMode::CustomCaOnly(load_ca_certs_from_file_env(env_var, &env_lookup)?)
+            }
+            None => CaTrustMode::WebPkiDefault,
+        };
         let scrubber = config
             .scrubber()
             .map_err(oxi_prism_core::config::ConfigError::from)?;
@@ -211,6 +263,7 @@ impl AsyncOpenObserveClient {
             request_timeout: timeout,
             max_response_bytes: MAX_RESPONSE_BYTES,
             scrubber,
+            ca_trust,
         })
     }
 

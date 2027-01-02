@@ -27,10 +27,11 @@ use url::Url;
 
 use crate::clock::SystemClock;
 use crate::http_client::{
-    build_hardened_async_client, build_hardened_async_client_with_extra_ca_der,
-    build_rustls_config_with_extra_ca, read_bounded_response_bytes,
+    CaTrustMode, build_hardened_async_client_with_ca_trust,
+    build_hardened_async_client_with_extra_ca_der, build_rustls_config_with_ca_trust,
+    read_bounded_response_bytes,
 };
-use crate::secrets::load_ca_certs_from_file_env;
+use crate::secrets::{load_ca_certs_from_file_env, load_ca_certs_from_process_env};
 
 const MAX_SMOKE_BODY_BYTES: usize = 64 * 1024;
 const MAX_EXTERNAL_HTTP_BODY_BYTES: usize = 64 * 1024;
@@ -303,10 +304,34 @@ pub async fn execute_external_http_probe(
     extra_ca_der: &[Vec<u8>],
     scrubber: &Scrubber,
 ) -> Result<String, String> {
-    let client = build_hardened_async_client_with_extra_ca_der(
+    let ca_trust = if extra_ca_der.is_empty() {
+        CaTrustMode::WebPkiDefault
+    } else {
+        CaTrustMode::WebPkiPlusExtra(extra_ca_der.to_vec())
+    };
+    execute_external_http_probe_with_ca_trust(
+        target_url,
+        expected_status,
+        expected_body_contains,
+        timeout,
+        &ca_trust,
+        scrubber,
+    )
+    .await
+}
+
+async fn execute_external_http_probe_with_ca_trust(
+    target_url: &str,
+    expected_status: u16,
+    expected_body_contains: Option<&str>,
+    timeout: Duration,
+    ca_trust: &CaTrustMode,
+    scrubber: &Scrubber,
+) -> Result<String, String> {
+    let client = build_hardened_async_client_with_ca_trust(
         timeout.min(Duration::from_secs(3)),
         timeout,
-        extra_ca_der,
+        ca_trust,
     )?;
     let resp = client
         .get(target_url)
@@ -348,6 +373,28 @@ pub async fn execute_tls_cert_probe(
     extra_ca_der: &[Vec<u8>],
     now_unix_secs: i64,
 ) -> Result<TlsCertInspection, String> {
+    let ca_trust = if extra_ca_der.is_empty() {
+        CaTrustMode::WebPkiDefault
+    } else {
+        CaTrustMode::WebPkiPlusExtra(extra_ca_der.to_vec())
+    };
+    execute_tls_cert_probe_with_ca_trust(
+        target_host_port,
+        min_expiry_days,
+        timeout,
+        &ca_trust,
+        now_unix_secs,
+    )
+    .await
+}
+
+async fn execute_tls_cert_probe_with_ca_trust(
+    target_host_port: &str,
+    min_expiry_days: u32,
+    timeout: Duration,
+    ca_trust: &CaTrustMode,
+    now_unix_secs: i64,
+) -> Result<TlsCertInspection, String> {
     let (raw_host, port_str) = target_host_port
         .trim()
         .rsplit_once(':')
@@ -363,7 +410,7 @@ pub async fn execute_tls_cert_probe(
 
     let server_name = ServerName::try_from(hostname.clone())
         .map_err(|_| format!("invalid TLS SNI server name '{hostname}'"))?;
-    let tls_cfg = build_rustls_config_with_extra_ca(extra_ca_der)?;
+    let tls_cfg = build_rustls_config_with_ca_trust(ca_trust)?;
     let connector = TlsConnector::from(Arc::new(tls_cfg));
 
     let connect_fut = async {
@@ -518,37 +565,80 @@ pub async fn execute_planned_probe(
     probe: &PlannedProbe,
     scrubber: &Scrubber,
 ) -> ProbeExecutionResult {
+    execute_planned_probe_with_ca_loader(probe, scrubber, load_ca_certs_from_process_env).await
+}
+
+/// Execute any planned probe asynchronously with an injected environment lookup closure
+/// for resolving optional `ca_cert_file_env` bundles.
+pub async fn execute_planned_probe_with_env<F>(
+    probe: &PlannedProbe,
+    scrubber: &Scrubber,
+    env_lookup: F,
+) -> ProbeExecutionResult
+where
+    F: Fn(&str) -> Option<String>,
+{
+    execute_planned_probe_with_ca_loader(probe, scrubber, |env_var| {
+        load_ca_certs_from_file_env(env_var, &env_lookup)
+    })
+    .await
+}
+
+async fn execute_planned_probe_with_ca_loader<L>(
+    probe: &PlannedProbe,
+    scrubber: &Scrubber,
+    load_ca: L,
+) -> ProbeExecutionResult
+where
+    L: Fn(&str) -> Result<Vec<Vec<u8>>, oxi_prism_core::openobserve::OpenObserveError>,
+{
     let start = Instant::now();
     let timeout = Duration::from_secs(probe.timeout_seconds.max(1));
+
+    let resolve_ca_trust = || -> Result<CaTrustMode, String> {
+        match probe.ca_cert_file_env.as_deref() {
+            Some(env_var) => load_ca(env_var)
+                .map(CaTrustMode::CustomCaOnly)
+                .map_err(|err| scrubber.scrub_text(&err.to_string())),
+            None => Ok(CaTrustMode::WebPkiDefault),
+        }
+    };
 
     let outcome: Result<String, String> = match probe.kind {
         ProbeKind::Filesystem => verify_mounted_filesystem_path(Path::new(&probe.target))
             .map(|detail| scrubber.scrub_text(&detail))
             .map_err(|err| scrubber.scrub_text(&err)),
-        ProbeKind::Http => {
-            let client = build_hardened_async_client(timeout.min(Duration::from_secs(3)), timeout);
-            match client {
-                Ok(c) => match c.get(&probe.target).send().await {
-                    Ok(resp) if resp.status().is_redirection() => Err(format!(
-                        "http probe redirect rejected (HTTP {})",
-                        resp.status().as_u16()
-                    )),
-                    Ok(resp) if resp.status().is_success() => {
-                        Ok(format!("HTTP {} ok", resp.status().as_u16()))
-                    }
-                    Ok(resp) => {
-                        let status = resp.status().as_u16();
-                        let body = read_bounded_response_bytes(resp, 16 * 1024)
-                            .await
-                            .unwrap_or_default();
-                        let excerpt = format_scrubbed_excerpt(scrubber, &body);
-                        Err(format!("HTTP {status}: {excerpt}"))
-                    }
-                    Err(err) => Err(scrubber.scrub_text(&err.to_string())),
-                },
-                Err(err) => Err(scrubber.scrub_text(&err)),
+        ProbeKind::Http => match resolve_ca_trust() {
+            Ok(ca_trust) => {
+                let client = build_hardened_async_client_with_ca_trust(
+                    timeout.min(Duration::from_secs(3)),
+                    timeout,
+                    &ca_trust,
+                );
+                match client {
+                    Ok(c) => match c.get(&probe.target).send().await {
+                        Ok(resp) if resp.status().is_redirection() => Err(format!(
+                            "http probe redirect rejected (HTTP {})",
+                            resp.status().as_u16()
+                        )),
+                        Ok(resp) if resp.status().is_success() => {
+                            Ok(format!("HTTP {} ok", resp.status().as_u16()))
+                        }
+                        Ok(resp) => {
+                            let status = resp.status().as_u16();
+                            let body = read_bounded_response_bytes(resp, 16 * 1024)
+                                .await
+                                .unwrap_or_default();
+                            let excerpt = format_scrubbed_excerpt(scrubber, &body);
+                            Err(format!("HTTP {status}: {excerpt}"))
+                        }
+                        Err(err) => Err(scrubber.scrub_text(&err.to_string())),
+                    },
+                    Err(err) => Err(scrubber.scrub_text(&err)),
+                }
             }
-        }
+            Err(err) => Err(err),
+        },
         ProbeKind::Tcp => {
             match tokio::time::timeout(timeout, TcpStream::connect(&probe.target)).await {
                 Ok(Ok(_)) => Ok("tcp connect ok".to_string()),
@@ -574,23 +664,33 @@ pub async fn execute_planned_probe(
                 (false, msg) => Err(msg),
             }
         }
-        ProbeKind::ExternalHttp => {
-            execute_external_http_probe(
-                &probe.target,
-                probe.expected_status.unwrap_or(200),
-                probe.expected_body_contains.as_deref(),
-                timeout,
-                &[],
-                scrubber,
-            )
-            .await
-        }
-        ProbeKind::TlsCert => {
-            let min_days = probe
-                .min_cert_expiry_days
-                .unwrap_or(DEFAULT_MIN_CERT_EXPIRY_DAYS);
-            let now = SystemClock::current_unix_secs() as i64;
-            execute_tls_cert_probe(&probe.target, min_days, timeout, &[], now)
+        ProbeKind::ExternalHttp => match resolve_ca_trust() {
+            Ok(ca_trust) => {
+                execute_external_http_probe_with_ca_trust(
+                    &probe.target,
+                    probe.expected_status.unwrap_or(200),
+                    probe.expected_body_contains.as_deref(),
+                    timeout,
+                    &ca_trust,
+                    scrubber,
+                )
+                .await
+            }
+            Err(err) => Err(err),
+        },
+        ProbeKind::TlsCert => match resolve_ca_trust() {
+            Ok(ca_trust) => {
+                let min_days = probe
+                    .min_cert_expiry_days
+                    .unwrap_or(DEFAULT_MIN_CERT_EXPIRY_DAYS);
+                let now = SystemClock::current_unix_secs() as i64;
+                execute_tls_cert_probe_with_ca_trust(
+                    &probe.target,
+                    min_days,
+                    timeout,
+                    &ca_trust,
+                    now,
+                )
                 .await
                 .map(|insp| {
                     format!(
@@ -598,7 +698,9 @@ pub async fn execute_planned_probe(
                         insp.chain_len, insp.remaining_days
                     )
                 })
-        }
+            }
+            Err(err) => Err(err),
+        },
         ProbeKind::Telemetry => {
             return ProbeExecutionResult {
                 module: probe.module,

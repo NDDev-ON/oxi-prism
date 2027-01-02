@@ -1,3 +1,5 @@
+mod support;
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -2614,4 +2616,457 @@ timeout_seconds = 5
     stop.store(true, Ordering::Release);
     let _ = TcpStream::connect(addr);
     let _ = server.join();
+}
+
+#[test]
+fn openobserve_private_ca_https_report_write_sink_and_strict_ca_rejection() {
+    use support::{SyntheticHttpServer, SyntheticHttpsServer, TempFileGuard as SupportTempFile};
+
+    let healthz = load_fixture("fixtures/openobserve/healthz.json");
+    let streams = load_fixture("fixtures/openobserve/streams.json");
+    let alerts = load_fixture("fixtures/openobserve/alerts.json");
+    let dashboards = load_fixture("fixtures/openobserve/dashboards.json");
+    let search_logs = load_fixture("fixtures/openobserve/search-logs.json");
+    let prom_query = load_fixture("fixtures/openobserve/prom-query.json");
+
+    let oo_https = SyntheticHttpsServer::start(Arc::new(move |req, _| {
+        let (status, reason, body): (u16, &'static str, Vec<u8>) =
+            match (req.method.as_str(), req.target.as_str()) {
+                ("GET", "/healthz") => (200, "OK", healthz.as_bytes().to_vec()),
+                ("GET", "/api/default/streams") => (200, "OK", streams.as_bytes().to_vec()),
+                ("GET", "/api/v2/default/alerts") => (200, "OK", alerts.as_bytes().to_vec()),
+                ("GET", "/api/default/dashboards") => (200, "OK", dashboards.as_bytes().to_vec()),
+                ("POST", "/api/default/_search?type=logs") => {
+                    (200, "OK", search_logs.as_bytes().to_vec())
+                }
+                ("GET", p) if p.starts_with("/api/default/prometheus/api/v1/query?") => {
+                    (200, "OK", prom_query.as_bytes().to_vec())
+                }
+                ("POST", "/api/default/alerts_stream/_json") => {
+                    (200, "OK", br#"{"code":200}"#.to_vec())
+                }
+                _ => (404, "Not Found", br#"{"error":"not_found"}"#.to_vec()),
+            };
+        (
+            status,
+            reason,
+            vec![("Content-Type".to_string(), "application/json".to_string())],
+            body,
+        )
+    }));
+
+    // Second independent ephemeral CA server to verify strict CustomCaOnly rejection.
+    let wrong_ca_server = SyntheticHttpsServer::start(Arc::new(|_, _| {
+        (200, "OK", vec![], br#"{"status":"ok"}"#.to_vec())
+    }));
+
+    // Loopback plaintext HTTP server to keep default compatibility exercised alongside HTTPS.
+    let plain_http = SyntheticHttpServer::start(Arc::new(|_, _| {
+        (200, "OK", vec![], br#"{"status":"ok"}"#.to_vec())
+    }));
+    assert!(plain_http.base_url().starts_with("http://127.0.0.1:"));
+
+    let auth_file = SupportTempFile::new_secret("oo-private-ca-auth.txt", "reader:synth-pass\n");
+    let write_auth_file =
+        SupportTempFile::new_secret("oo-private-ca-write-auth.txt", "writer:synth-pass\n");
+    let cfg_toml = format!(
+        r#"
+schema = 1
+[project]
+id = "oo-private-ca-demo"
+environment = "staging"
+[modules.openobserve]
+enabled = true
+org = "default"
+auth_file_env = "PRISM_OO_HTTPS_AUTH_FILE"
+ca_cert_file_env = "PRISM_OO_HTTPS_CA_FILE"
+[modules.openobserve.endpoint]
+url = "{}"
+[modules.alert_bridge]
+enabled = true
+host_name = "node-hub"
+[modules.alert_bridge.sources]
+openobserve_health = true
+[modules.alert_bridge.sinks.openobserve]
+enabled = true
+stream = "alerts_stream"
+auth_file_env = "PRISM_OO_HTTPS_WRITE_AUTH_FILE"
+"#,
+        oo_https.base_url()
+    );
+    let cfg = PrismConfig::parse_toml(&cfg_toml).expect("parse private-CA OpenObserve config");
+    let opts = oxi_prism_core::report::ReportOptions {
+        reference_time_unix_secs: Some(1_797_490_760),
+        ..oxi_prism_core::report::ReportOptions::default()
+    };
+
+    let auth_path = auth_file.path.to_string_lossy().into_owned();
+    let write_auth_path = write_auth_file.path.to_string_lossy().into_owned();
+    let good_ca_path = oo_https.ca_cert_path().to_string_lossy().into_owned();
+    let wrong_ca_path = wrong_ca_server
+        .ca_cert_path()
+        .to_string_lossy()
+        .into_owned();
+
+    // 1. Matching private CA + Basic auth_file_env succeeds end-to-end.
+    let report = runtime::try_block_on(generate_report_with_env_async(
+        &cfg,
+        None,
+        &[],
+        &opts,
+        |name| match name {
+            "PRISM_OO_HTTPS_AUTH_FILE" => Some(auth_path.clone()),
+            "PRISM_OO_HTTPS_CA_FILE" => Some(good_ca_path.clone()),
+            _ => None,
+        },
+    ))
+    .expect("runtime")
+    .expect("private-CA OpenObserve report");
+    assert_eq!(
+        report.openobserve.health,
+        oxi_prism_core::report::OpenObserveHealthState::Healthy
+    );
+    assert!(
+        report.openobserve.errors.is_empty(),
+        "errors={:?}",
+        report.openobserve.errors
+    );
+    let recorded = oo_https.recorded();
+    assert!(!recorded.is_empty());
+    assert!(
+        recorded.iter().all(|r| r
+            .headers
+            .get("authorization")
+            .is_some_and(|v| v.starts_with("Basic "))),
+        "all OpenObserve requests must carry Basic auth"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|r| r.method == "POST" && !r.body.is_empty()),
+        "log search POST body must arrive over private-CA HTTPS"
+    );
+
+    // 2. Write sink constructor also honors modules.openobserve.ca_cert_file_env.
+    let write_client =
+        AsyncOpenObserveClient::from_write_sink_config(&cfg, Duration::from_secs(3), |name| {
+            match name {
+                "PRISM_OO_HTTPS_WRITE_AUTH_FILE" => Some(write_auth_path.clone()),
+                "PRISM_OO_HTTPS_CA_FILE" => Some(good_ca_path.clone()),
+                _ => None,
+            }
+        })
+        .expect("build private-CA write sink client");
+    let health = runtime::try_block_on(write_client.healthz())
+        .expect("runtime")
+        .expect("write sink healthz over private CA");
+    assert!(health.healthy);
+    let ingest_resp = runtime::try_block_on(write_client.ingest_json_array(
+        "alerts_stream",
+        &[serde_json::json!({"event": "synthetic_write_sink_check"})],
+    ))
+    .expect("runtime")
+    .expect("write sink ingest over private CA");
+    assert!(String::from_utf8_lossy(&ingest_resp).contains("200"));
+
+    // 2b. Disabled OpenObserve module returns ModuleDisabled before reading ca_cert_file_env.
+    let disabled_cfg = PrismConfig::parse_toml(
+        r#"
+schema = 1
+[project]
+id = "oo-disabled-ca-check"
+environment = "staging"
+[modules.openobserve]
+enabled = false
+ca_cert_file_env = "PRISM_DISABLED_UNSET_CA_FILE"
+"#,
+    )
+    .expect("parse disabled OpenObserve config with ca_cert_file_env");
+    assert!(matches!(
+        AsyncOpenObserveClient::from_prism_config(&disabled_cfg),
+        Err(OpenObserveError::ModuleDisabled)
+    ));
+
+    // 3. Wrong CA fails closed under strict CustomCaOnly.
+    let wrong_ca_report = runtime::try_block_on(generate_report_with_env_async(
+        &cfg,
+        None,
+        &[],
+        &opts,
+        |name| match name {
+            "PRISM_OO_HTTPS_AUTH_FILE" => Some(auth_path.clone()),
+            "PRISM_OO_HTTPS_CA_FILE" => Some(wrong_ca_path.clone()),
+            _ => None,
+        },
+    ))
+    .expect("runtime")
+    .expect("wrong-CA report returns degraded errors");
+    assert_ne!(
+        wrong_ca_report.openobserve.health,
+        oxi_prism_core::report::OpenObserveHealthState::Healthy
+    );
+    assert!(!wrong_ca_report.openobserve.errors.is_empty());
+
+    // 4. Omitting ca_cert_file_env fails closed against private-CA HTTPS (WebPkiDefault preserved).
+    let no_ca_cfg = PrismConfig::parse_toml(
+        &cfg_toml.replace("ca_cert_file_env = \"PRISM_OO_HTTPS_CA_FILE\"\n", ""),
+    )
+    .expect("parse no-CA config");
+    let no_ca_report = runtime::try_block_on(generate_report_with_env_async(
+        &no_ca_cfg,
+        None,
+        &[],
+        &opts,
+        |name| (name == "PRISM_OO_HTTPS_AUTH_FILE").then(|| auth_path.clone()),
+    ))
+    .expect("runtime")
+    .expect("no-CA report returns degraded errors");
+    assert_ne!(
+        no_ca_report.openobserve.health,
+        oxi_prism_core::report::OpenObserveHealthState::Healthy
+    );
+    assert!(!no_ca_report.openobserve.errors.is_empty());
+
+    // 5. Missing CA env var fails closed at client construction time.
+    let missing_ca = AsyncOpenObserveClient::from_prism_config_with_timeouts_and_env(
+        &cfg,
+        Duration::from_secs(2),
+        Duration::from_secs(3),
+        |name| (name == "PRISM_OO_HTTPS_AUTH_FILE").then(|| auth_path.clone()),
+    );
+    assert!(
+        matches!(missing_ca, Err(OpenObserveError::ClientBuild { .. })),
+        "missing CA env must fail closed"
+    );
+
+    // 6. Real CLI `oxi-prism report --json` over private-CA HTTPS + non-UTF-8 fail-closed check.
+    let cfg_file = SupportTempFile::new("oo-private-ca-cli.toml", &cfg_toml);
+    let cli_ok = Command::new(support::bin_path())
+        .args([
+            "report",
+            "--config",
+            cfg_file.path.to_str().expect("cfg path utf8"),
+            "--now-unix-secs",
+            "1797490760",
+            "--json",
+        ])
+        .env("PRISM_OO_HTTPS_AUTH_FILE", &auth_path)
+        .env("PRISM_OO_HTTPS_CA_FILE", &good_ca_path)
+        .output()
+        .expect("run oxi-prism report cli");
+    assert!(
+        cli_ok.status.success(),
+        "cli report stderr={}",
+        String::from_utf8_lossy(&cli_ok.stderr)
+    );
+    let cli_json: Value = serde_json::from_slice(&cli_ok.stdout).expect("parse report json");
+    assert_eq!(cli_json["openobserve"]["health"], "healthy");
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let bad_utf8 = OsStr::from_bytes(b"/tmp/\xff/ca.pem");
+        let cli_bad_utf8 = Command::new(support::bin_path())
+            .args([
+                "report",
+                "--config",
+                cfg_file.path.to_str().expect("cfg path utf8"),
+                "--now-unix-secs",
+                "1797490760",
+                "--json",
+            ])
+            .env("PRISM_OO_HTTPS_AUTH_FILE", &auth_path)
+            .env("PRISM_OO_HTTPS_CA_FILE", bad_utf8)
+            .output()
+            .expect("run oxi-prism report with non-UTF-8 CA env");
+        assert!(
+            !cli_bad_utf8.status.success(),
+            "non-UTF-8 CA env must fail closed in CLI report"
+        );
+        let bad_utf8_stderr = String::from_utf8_lossy(&cli_bad_utf8.stderr);
+        assert!(
+            bad_utf8_stderr.contains("CA certificate")
+                || bad_utf8_stderr.contains("PRISM_OO_HTTPS_CA_FILE"),
+            "unexpected report stderr: {bad_utf8_stderr}"
+        );
+    }
+
+    assert!(plain_http.recorded().is_empty());
+    assert!(support::repo_root().join("Cargo.toml").is_file());
+    let _scratch = support::unique_temp_path("unused-marker");
+}
+
+#[test]
+fn probes_private_ca_https_http_external_http_and_tls_cert_strict_trust() {
+    use oxi_prism_adapters::probes::execute_planned_probe_with_env;
+    use oxi_prism_core::probe::generate_probe_plan;
+    use support::SyntheticHttpsServer;
+
+    let srv = SyntheticHttpsServer::start(Arc::new(|req, _| {
+        if req.target == "/health" {
+            (200, "OK", vec![], b"probe-ready-ok".to_vec())
+        } else {
+            (404, "Not Found", vec![], b"missing".to_vec())
+        }
+    }));
+    let wrong_srv =
+        SyntheticHttpsServer::start(Arc::new(|_, _| (200, "OK", vec![], b"wrong-ca".to_vec())));
+
+    let host_port = srv
+        .base_url()
+        .strip_prefix("https://")
+        .expect("https prefix")
+        .to_string();
+    let cfg = PrismConfig::parse_toml(&format!(
+        r#"
+schema = 1
+[project]
+id = "probes-private-ca"
+environment = "staging"
+[modules.host_probes]
+enabled = true
+[[probes]]
+id = "builtin-https"
+kind = "http"
+target = "{}/health"
+ca_cert_file_env = "PRISM_PROBE_CA"
+[[probes]]
+id = "ext-https"
+kind = "external_http"
+target = "{}/health"
+expected_status = 200
+expected_body_contains = "probe-ready-ok"
+ca_cert_file_env = "PRISM_PROBE_CA"
+[[probes]]
+id = "tls-check"
+kind = "tls_cert"
+target = "{host_port}"
+min_cert_expiry_days = 0
+ca_cert_file_env = "PRISM_PROBE_CA"
+"#,
+        srv.base_url(),
+        srv.base_url()
+    ))
+    .expect("parse private-CA probe config");
+
+    let plan = generate_probe_plan(&cfg, None, &[]).expect("generate probe plan");
+    assert_eq!(plan.probes.len(), 3);
+    let scrubber = Scrubber::new(ScrubProfile::SecretsDefault);
+    let good_ca = srv.ca_cert_path().to_string_lossy().into_owned();
+    let wrong_ca = wrong_srv.ca_cert_path().to_string_lossy().into_owned();
+
+    // 1. All 3 probe kinds succeed with matching private CA.
+    for probe in &plan.probes {
+        let res = runtime::try_block_on(execute_planned_probe_with_env(probe, &scrubber, |k| {
+            (k == "PRISM_PROBE_CA").then(|| good_ca.clone())
+        }))
+        .expect("runtime");
+        assert!(
+            res.ok && res.executed,
+            "probe {} ({:?}) should pass with matching private CA, got detail={}",
+            probe.probe_id,
+            probe.kind,
+            res.detail
+        );
+    }
+
+    // 2. All 3 probe kinds fail closed with wrong CA under strict CustomCaOnly.
+    for probe in &plan.probes {
+        let res = runtime::try_block_on(execute_planned_probe_with_env(probe, &scrubber, |k| {
+            (k == "PRISM_PROBE_CA").then(|| wrong_ca.clone())
+        }))
+        .expect("runtime");
+        assert!(
+            !res.ok && res.executed,
+            "probe {} ({:?}) must reject wrong CA, got detail={}",
+            probe.probe_id,
+            probe.kind,
+            res.detail
+        );
+    }
+
+    // 3. Missing CA env fails closed across all 3 probe kinds.
+    for probe in &plan.probes {
+        let res = runtime::try_block_on(execute_planned_probe_with_env(probe, &scrubber, |_| None))
+            .expect("runtime");
+        assert!(
+            !res.ok && res.executed,
+            "probe {} ({:?}) must fail closed on missing CA env, got detail={}",
+            probe.probe_id,
+            probe.kind,
+            res.detail
+        );
+        assert!(res.detail.contains("missing CA certificate"));
+    }
+
+    // 4. Omitting ca_cert_file_env rejects private-CA HTTPS across all 3 probe kinds (WebPkiDefault).
+    let no_ca_probes: Vec<_> = plan
+        .probes
+        .iter()
+        .cloned()
+        .map(|mut p| {
+            p.ca_cert_file_env = None;
+            p
+        })
+        .collect();
+    for probe in &no_ca_probes {
+        let res = runtime::try_block_on(execute_planned_probe_with_env(probe, &scrubber, |_| None))
+            .expect("runtime");
+        assert!(
+            !res.ok && res.executed,
+            "probe {} ({:?}) without ca_cert_file_env must reject private CA, got detail={}",
+            probe.probe_id,
+            probe.kind,
+            res.detail
+        );
+    }
+
+    // 5. CLI `serve --once --json` exercises `execute_planned_probe` -> `std::env::var_os`
+    // non-UTF-8 fail-closed path directly on Unix.
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use support::TempFileGuard as SupportTempFile;
+
+        let serve_cfg_file = SupportTempFile::new(
+            "probes-private-ca-serve.toml",
+            &format!(
+                r#"
+schema = 1
+[project]
+id = "probes-private-ca-serve"
+environment = "staging"
+[modules.host_probes]
+enabled = true
+[[probes]]
+id = "builtin-https"
+kind = "http"
+target = "{}/health"
+ca_cert_file_env = "PRISM_SERVE_PROBE_CA"
+"#,
+                srv.base_url()
+            ),
+        );
+        let bad_utf8 = OsStr::from_bytes(b"/tmp/\xff/ca.pem");
+        let serve_out = Command::new(support::bin_path())
+            .args([
+                "serve",
+                "--config",
+                serve_cfg_file.path.to_str().expect("cfg path utf8"),
+                "--once",
+                "--json",
+            ])
+            .env("PRISM_SERVE_PROBE_CA", bad_utf8)
+            .output()
+            .expect("run serve --once with non-UTF-8 probe CA env");
+        let stdout_text = String::from_utf8_lossy(&serve_out.stdout);
+        assert!(
+            stdout_text.contains("non-UTF-8 CA certificate file path"),
+            "serve --once must report non-UTF-8 fail-closed detail, stdout={stdout_text} stderr={}",
+            String::from_utf8_lossy(&serve_out.stderr)
+        );
+    }
 }

@@ -122,6 +122,8 @@ pub struct PlannedProbe {
     pub expected_body_contains: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_cert_expiry_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert_file_env: Option<String>,
 }
 
 impl PlannedProbe {
@@ -384,6 +386,7 @@ pub fn generate_probe_plan(
                 expected_status: probe.expected_status,
                 expected_body_contains: probe.expected_body_contains.clone(),
                 min_cert_expiry_days: probe.min_cert_expiry_days,
+                ca_cert_file_env: probe.ca_cert_file_env.clone(),
             });
         }
     }
@@ -427,4 +430,63 @@ pub fn generate_probe_plan(
         probes: planned,
         skipped_disabled_probe_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_plan_omits_unset_ca_cert_file_env_and_propagates_configured_value() {
+        let cfg = PrismConfig::parse_toml(
+            r#"
+schema = 1
+[project]
+id = "probe-ca-plan"
+environment = "staging"
+[modules.host_probes]
+enabled = true
+[[probes]]
+id = "plain-http"
+kind = "http"
+target = "https://127.0.0.1:8443/health"
+[[probes]]
+id = "private-ca-http"
+kind = "http"
+target = "https://127.0.0.1:8444/health"
+ca_cert_file_env = "PRISM_PROBE_CA_FILE"
+"#,
+        )
+        .expect("parse probe plan config");
+
+        let plan = generate_probe_plan(&cfg, None, &[]).expect("generate probe plan");
+        assert_eq!(plan.probes.len(), 2);
+
+        let plain = plan
+            .probes
+            .iter()
+            .find(|p| p.probe_id == "plain-http")
+            .expect("plain probe");
+        assert_eq!(plain.ca_cert_file_env, None);
+        let plain_json = serde_json::to_string(plain).expect("serialize plain probe");
+        assert!(
+            !plain_json.contains("ca_cert_file_env"),
+            "unset ca_cert_file_env must be omitted from JSON: {plain_json}"
+        );
+
+        let private_ca = plan
+            .probes
+            .iter()
+            .find(|p| p.probe_id == "private-ca-http")
+            .expect("private-ca probe");
+        assert_eq!(
+            private_ca.ca_cert_file_env.as_deref(),
+            Some("PRISM_PROBE_CA_FILE")
+        );
+        let private_json = serde_json::to_string(private_ca).expect("serialize private-ca probe");
+        assert!(
+            private_json.contains("\"ca_cert_file_env\":\"PRISM_PROBE_CA_FILE\""),
+            "configured ca_cert_file_env must serialize cleanly: {private_json}"
+        );
+    }
 }

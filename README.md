@@ -143,6 +143,27 @@ Deploy-watch smoke probes always emit `X-Prism-Synthetic: 1` and `X-Prism-Deploy
 
 `oxi-prism dashboard render` outputs deterministic OpenObserve dashboard JSON without performing live imports. Override the default `"Oxi Prism Overview - <project> (<env>)"` title with `modules.openobserve.dashboard_title`.
 
+## Private CA Trust for OpenObserve and Probes
+
+To connect `modules.openobserve` or `http`, `external_http`, and `tls_cert` probes to HTTPS endpoints signed by a private CA without weakening TLS verification, reference a PEM certificate bundle path through an environment variable:
+
+```toml
+[modules.openobserve]
+enabled = true
+auth_file_env = "PRISM_OPENOBSERVE_AUTH_FILE"
+ca_cert_file_env = "PRISM_OPENOBSERVE_CA_FILE"
+[modules.openobserve.endpoint]
+url = "https://127.0.0.1:5080"
+
+[[probes]]
+id = "internal-https"
+kind = "http"
+target = "https://127.0.0.1:8443/health"
+ca_cert_file_env = "PRISM_PROBE_CA_FILE"
+```
+
+When `ca_cert_file_env` is omitted, `oxi-prism` trusts the built-in WebPKI roots (`webpki-roots`). When `ca_cert_file_env` is set on `modules.openobserve` or `probes[]`, `oxi-prism` trusts **only** the loaded private CA bundle and fails closed if the variable is missing, non-UTF-8, points to a symlink or world-writable file, or contains invalid or non-certificate PEM blocks.
+
 ## Container
 
 `deploy/Dockerfile` builds a multi-stage non-root distroless image with exec-form `ENTRYPOINT ["/usr/local/bin/oxi-prism", "serve"]` and zero shell wrapper scripts:
