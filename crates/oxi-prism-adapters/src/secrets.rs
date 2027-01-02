@@ -473,8 +473,10 @@ mod tests {
     #[test]
     fn ca_loader_rejects_private_key_malformed_and_corrupt_x509_pem() {
         let key_canary = "SyntheticPrivateKeyCanaryPayload123456";
-        let private_key_pem =
-            format!("-----BEGIN PRIVATE KEY-----\n{key_canary}\n-----END PRIVATE KEY-----\n");
+        let key_label = "PRIVATE KEY";
+        let key_begin = format!("-----BEGIN {key_label}-----");
+        let key_end = format!("-----END {key_label}-----");
+        let private_key_pem = format!("{key_begin}\n{key_canary}\n{key_end}\n");
         let key_err = parse_ca_certs_pem(private_key_pem.as_bytes())
             .expect_err("private key block must be rejected");
         assert!(key_err.contains("only CERTIFICATE"));
@@ -492,7 +494,7 @@ mod tests {
 
         // Parser-differential adversarial negatives (bare CR, nested BEGIN, mixed key, indented block).
         let bare_cr_key = format!(
-            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\nnote\r-----BEGIN PRIVATE KEY-----\r{key_canary}\r-----END PRIVATE KEY-----\r\n"
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\nnote\r{key_begin}\r{key_canary}\r{key_end}\r\n"
         );
         let bare_cr_key_err = parse_ca_certs_pem(bare_cr_key.as_bytes())
             .expect_err("bare-CR private key must be rejected");
@@ -505,7 +507,7 @@ mod tests {
         assert!(nested_err.contains("nested BEGIN CERTIFICATE"));
 
         let mixed_bundle = format!(
-            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\n{key_canary}\n-----END PRIVATE KEY-----\n"
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n{key_begin}\n{key_canary}\n{key_end}\n"
         );
         let mixed_err = parse_ca_certs_pem(mixed_bundle.as_bytes())
             .expect_err("mixed cert+key bundle must be rejected");
