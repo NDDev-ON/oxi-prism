@@ -889,6 +889,7 @@ mod tests {
             expected_status: None,
             expected_body_contains: None,
             min_cert_expiry_days: None,
+            ca_cert_file_env: None,
         }
     }
 
@@ -1116,6 +1117,7 @@ url = "http://{addr}"
             expected_status: None,
             expected_body_contains: None,
             min_cert_expiry_days: None,
+            ca_cert_file_env: None,
         };
         let mut real_probe = sample_probe(ProbeKind::Filesystem, "/");
         real_probe.host_id = "node-hub".to_string();

@@ -215,6 +215,10 @@ pub struct OpenObserveModuleConfig {
     pub auth_env: Option<String>,
     #[serde(default)]
     pub auth_file_env: Option<String>,
+    /// Optional environment variable pointing to a private CA PEM bundle for HTTPS OpenObserve
+    /// endpoints (when set, trusts only the configured CA bundle).
+    #[serde(default)]
+    pub ca_cert_file_env: Option<String>,
     #[serde(default)]
     pub signal_schema: SignalSchemaConfig,
     /// Optional custom title for rendered OpenObserve dashboards.
@@ -1193,6 +1197,10 @@ pub struct ProbeConfig {
     /// Optional minimum remaining certificate validity days for `tls_cert` probes (default 14).
     #[serde(default)]
     pub min_cert_expiry_days: Option<u32>,
+    /// Optional environment variable pointing to a private CA PEM bundle for `http`,
+    /// `external_http`, and `tls_cert` probes (when set, trusts only the configured CA bundle).
+    #[serde(default)]
+    pub ca_cert_file_env: Option<String>,
 }
 
 impl PrismConfig {
@@ -1245,6 +1253,9 @@ impl PrismConfig {
             .openobserve
             .secret_source()?;
         let ab_sentry_secret_source = self.modules.alert_bridge.sinks.sentry.secret_source()?;
+        if let Some(env_name) = self.modules.openobserve.ca_cert_file_env.as_deref() {
+            validate_env_var("modules.openobserve.ca_cert_file_env", env_name)?;
+        }
         if let Some(env_name) = self.modules.sentry.api.ca_cert_file_env.as_deref() {
             validate_env_var("modules.sentry.api.ca_cert_file_env", env_name)?;
         }
@@ -1983,6 +1994,19 @@ impl PrismConfig {
             }
             if let Some(host_role) = probe.host_role.as_deref() {
                 validate_identifier("probes[].host_role", host_role)?;
+            }
+            if let Some(env_name) = probe.ca_cert_file_env.as_deref() {
+                if !matches!(
+                    probe.kind,
+                    ProbeKind::Http | ProbeKind::ExternalHttp | ProbeKind::TlsCert
+                ) {
+                    return Err(ConfigError::InvalidProbe {
+                        probe_id: probe.id.clone(),
+                        reason: "ca_cert_file_env is only valid for http, external_http, and tls_cert probes"
+                            .to_string(),
+                    });
+                }
+                validate_env_var(&format!("probes[{}].ca_cert_file_env", probe.id), env_name)?;
             }
             validate_probe_target(probe)?;
         }
@@ -4212,5 +4236,101 @@ chat_id_file_env = "TG_CHAT_FILE"
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn validates_openobserve_and_probe_ca_cert_file_env_rules() {
+        let valid = r#"
+schema = 1
+[project]
+id = "private-ca-demo"
+environment = "production"
+[modules.host_probes]
+enabled = true
+[modules.openobserve]
+enabled = true
+auth_file_env = "PRISM_OO_AUTH_FILE"
+ca_cert_file_env = "PRISM_OO_CA_FILE"
+[modules.openobserve.endpoint]
+url = "https://127.0.0.1:5080"
+[[probes]]
+id = "oo-https"
+kind = "http"
+target = "https://127.0.0.1:5080/healthz"
+ca_cert_file_env = "PRISM_HTTP_PROBE_CA_FILE"
+[[probes]]
+id = "ext-https"
+kind = "external_http"
+target = "https://127.0.0.1:8443/health"
+ca_cert_file_env = "PRISM_EXT_PROBE_CA_FILE"
+[[probes]]
+id = "tls-edge"
+kind = "tls_cert"
+target = "127.0.0.1:8443"
+ca_cert_file_env = "PRISM_TLS_PROBE_CA_FILE"
+"#;
+        let parsed = PrismConfig::parse_toml(valid).expect("valid private CA config");
+        assert_eq!(
+            parsed.modules.openobserve.ca_cert_file_env.as_deref(),
+            Some("PRISM_OO_CA_FILE")
+        );
+        assert_eq!(
+            parsed.probes[0].ca_cert_file_env.as_deref(),
+            Some("PRISM_HTTP_PROBE_CA_FILE")
+        );
+        assert_eq!(
+            parsed.probes[1].ca_cert_file_env.as_deref(),
+            Some("PRISM_EXT_PROBE_CA_FILE")
+        );
+        assert_eq!(
+            parsed.probes[2].ca_cert_file_env.as_deref(),
+            Some("PRISM_TLS_PROBE_CA_FILE")
+        );
+
+        let bad_oo_env = valid.replace("PRISM_OO_CA_FILE", "/etc/ssl/ca.pem");
+        assert!(matches!(
+            PrismConfig::parse_toml(&bad_oo_env),
+            Err(ConfigError::InvalidEnvVarReference { ref field })
+                if field == "modules.openobserve.ca_cert_file_env"
+        ));
+
+        let bad_probe_env = valid.replace("PRISM_HTTP_PROBE_CA_FILE", "lowercase_env");
+        assert!(matches!(
+            PrismConfig::parse_toml(&bad_probe_env),
+            Err(ConfigError::InvalidEnvVarReference { ref field })
+                if field == "probes[oo-https].ca_cert_file_env"
+        ));
+
+        for (kind, target) in [
+            ("tcp", "127.0.0.1:5080"),
+            ("filesystem", "/"),
+            ("systemd_status", "demo.service"),
+            ("docker", "demo-container"),
+            ("telemetry", "memory_available_bytes"),
+            ("custom", "custom://check"),
+        ] {
+            let bad_kind = format!(
+                r#"
+schema = 1
+[project]
+id = "private-ca-bad-kind"
+environment = "staging"
+[modules.host_probes]
+enabled = true
+[[probes]]
+id = "bad-probe"
+kind = "{kind}"
+target = "{target}"
+ca_cert_file_env = "PRISM_PROBE_CA_FILE"
+"#
+            );
+            assert!(
+                matches!(
+                    PrismConfig::parse_toml(&bad_kind),
+                    Err(ConfigError::InvalidProbe { ref probe_id, .. }) if probe_id == "bad-probe"
+                ),
+                "probe kind '{kind}' must reject ca_cert_file_env"
+            );
+        }
     }
 }
